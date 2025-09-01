@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tron Centering Game</title>
+    <!-- Tailwind Play CDN (works without build step) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React 18 UMD + Babel for in‑browser JSX -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <meta name="description" content="Drag the neon shape to the exact center. Space = validate. 6 levels. No installs." />
+    <style>
+      html, body { height: 100%; background:#000; }
+      body { margin: 0; }
+      @keyframes scroll-bg { from { background-position: 0 0, 0 0; } to { background-position: 0 40px, 40px 0; } }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+      // ──────────────────────────────────────────────────────────────────────────────
+      // Tron Centering Game — Single‑Player (Browser build‑less)
+      // This is your same component adapted for a single HTML file. No bundlers.
+      // ──────────────────────────────────────────────────────────────────────────────
+
+      const { useEffect, useMemo, useRef, useState, useId, useCallback } = React;
+
+      // ── Utils
+      const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
+      const signed = (v) => `${v > 0 ? "+" : ""}${v}px`;
+
+      // ── Config
+      const ACCENT = "#FFE45E"; // neon yellow
+      const CYAN = "#00FFFF";
+      const CANVAS = { W: 980, H: 720 };
+      const DOCK = { x: 24, y: 24, w: 120, h: 120 };
+      const SHAPE_SIZE = 84;
+
+      const LEVELS = [
+        { id: 1, name: "Level 1 — Square",      art: { w: 400, h: 400, kind: "square"  }, shape: { kind: "circle"   } },
+        { id: 2, name: "Level 2 — Circle",      art: { w: 500, h: 500, kind: "circle"  }, shape: { kind: "hexagon"  } },
+        { id: 3, name: "Level 3 — Tall Rect",   art: { w: 180, h: 500, kind: "tallRect"}, shape: { kind: "triangle" } },
+        { id: 4, name: "Level 4 — Tiny Square", art: { w:  80, h:  80, kind: "tiny"    }, shape: { kind: "star"     } },
+        { id: 5, name: "Level 5 — Wide Rect",   art: { w: 600, h: 150, kind: "wide"    }, shape: { kind: "diamond"  } },
+        { id: 6, name: "Level 6 — Micro Dot",   art: { w:  40, h:  40, kind: "micro"   }, shape: { kind: "octagon"  } },
+      ];
+
+      // ── Hooks
+      function useOnceKey(code, handler){
+        useEffect(() => {
+          const onKey = (e) => { if (e.code === code) { e.preventDefault(); handler(); } };
+          window.addEventListener("keydown", onKey);
+          return () => window.removeEventListener("keydown", onKey);
+        }, [code, handler]);
+      }
+
+      function useDrag(disabled){
+        const ref = useRef(null);
+        const [drag, setDrag] = useState({ active: false, dx: 0, dy: 0 });
+        const [pos, setPos] = useState({ x: 0, y: 0 });
+        const onDown = (e) => {
+          if (disabled) return;
+          const r = ref.current?.getBoundingClientRect();
+          if (!r) return;
+          setDrag({ active: true, dx: e.clientX - r.left, dy: e.clientY - r.top });
+        };
+        const onMove = (e) => {
+          if (disabled || !drag.active) return;
+          const parent = ref.current?.parentElement?.getBoundingClientRect();
+          if (!parent) return;
+          setPos({ x: e.clientX - parent.left - drag.dx, y: e.clientY - parent.top - drag.dy });
+        };
+        const end = () => drag.active && setDrag((d) => ({ ...d, active: false }));
+        useEffect(() => { window.addEventListener("mouseup", end); window.addEventListener("mouseleave", end); return () => { window.removeEventListener("mouseup", end); window.removeEventListener("mouseleave", end); }; });
+        return { ref, pos, setPos, onDown, onMove, end };
+      }
+
+      // ── Scoring
+      function scorePlacement(art, shape){
+        if (shape.right < art.left || shape.left > art.right || shape.bottom < art.top || shape.top > art.bottom) {
+          return { score: 0, dx: null, dy: null, dist: null, outside: true, perfect: false };
+        }
+        const artC = { x: art.left + art.width / 2, y: art.top + art.height / 2 };
+        const shpC = { x: shape.left + shape.width / 2, y: shape.top + shape.height / 2 };
+        const dx = Math.round(artC.x - shpC.x);
+        const dy = Math.round(artC.y - shpC.y);
+        const dist = Math.hypot(dx, dy);
+        const maxR = Math.min(art.width, art.height) / 2;
+        const raw = 1 - clamp(dist / maxR, 0, 1);
+        const curved = Math.pow(raw, 6.5); // ultra‑strict
+        const score = Math.round(curved * 100);
+        return { score, dx, dy, dist: Math.round(dist), outside: false, perfect: score === 100 };
+      }
+
+      // ── SVG Shape
+      function ShapeSVG({ kind }){
+        const id = useId();
+        const stroke = ACCENT;
+        const gridId = `grid-${id}`;
+        return (
+          <svg viewBox="0 0 100 100" width="100%" height="100%" className="[filter:drop-shadow(0_0_8px_rgba(255,228,94,0.7))]">
+            <defs>
+              <pattern id={gridId} width="8" height="8" patternUnits="userSpaceOnUse">
+                <rect width="8" height="8" fill="transparent" />
+                <path d="M0 0 H8 M0 0 V8" stroke={stroke} strokeOpacity="0.18" strokeWidth="1" />
+              </pattern>
+            </defs>
+            {shapePath(kind, gridId, stroke)}
+          </svg>
+        );
+      }
+
+      function shapePath(kind, gridId, stroke){
+        const common = { fill: `url(#${gridId})`, stroke, strokeWidth: 3, vectorEffect: "non-scaling-stroke" };
+        switch(kind){
+          case "circle":   return <circle cx="50" cy="50" r="42" {...common} />;
+          case "hexagon":  return <polygon points="50,6 85,28 85,72 50,94 15,72 15,28" {...common} />;
+          case "triangle": return <polygon points="50,6 6,94 94,94" {...common} />;
+          case "star":     return <polygon points="50,5 61,35 95,35 68,56 78,90 50,72 22,90 32,56 5,35 39,35" {...common} />;
+          case "diamond":  return <polygon points="50,6 94,50 50,94 6,50" {...common} />;
+          case "octagon":  return <polygon points="30,6 70,6 94,30 94,70 70,94 30,94 6,70 6,30" {...common} />;
+          default:          return <rect x="12" y="12" width="76" height="76" {...common} rx="6" ry="6" />;
+        }
+      }
+
+      // ── Mascot (sassy)
+      const REACTIONS = {
+        perfect: [
+          "Okay, show‑off. Perfect.",
+          "Pixel police approve. Move along.",
+          "You aligned reality itself.",
+          "You could kern with your eyes closed.",
+        ],
+        near: [
+          "Nice. But that one pixel? It's screaming.",
+          "Close. Ship it? Your call. (It's a trap.)",
+          "Almost centered is still off‑brand.",
+          "Good… for a developer.",
+        ],
+        good: [
+          "Designers cry over 3px. Bring tissues.",
+          "Not bad. Not a portfolio piece either.",
+          "You're orbiting the center. Land it.",
+          "Center‑ish is not a layout system.",
+        ],
+        meh: [
+          "Fine‑ish. Like default blue links.",
+          "Acceptable, if the deadline was yesterday.",
+          "Your cursor wobbled; your pride shouldn't.",
+          "Have you tried… caring?",
+        ],
+        bad: [
+          "Yikes. This grid is filing a complaint.",
+          "That's rough. Did the mouse fight back?",
+          "Contrast: high. Accuracy: low.",
+          "Eyeballing ≠ design.",
+        ],
+        awful: [
+          "Did you even try, or was this a vibe check?",
+          "Terrible. The center unsubscribed.",
+          "Move your cursor, not your feelings.",
+          "This isn't jazz. Stop improvising the center.",
+        ],
+      };
+
+      function Mascot({ mood, shown }){
+        if (!shown) return null;
+        return (
+          <div className="absolute right-4 top-4 flex items-center gap-3">
+            <MascotFace mood={mood} />
+            <Speech mood={mood} />
+          </div>
+        );
+      }
+
+      function Speech({ mood }){
+        const opts = REACTIONS[mood] || ["..."];
+        const text = React.useMemo(() => opts[Math.floor(Math.random() * opts.length)], [opts]);
+        return (
+          <div className="text-xs text-black bg-[var(--accent)] px-3 py-2 rounded shadow-[0_0_12px_var(--accent)] border border-black/20 max-w-[320px]">
+            {text}
+          </div>
+        );
+      }
+
+      function MascotFace({ mood }){
+        let mouth;
+        switch(mood){
+          case "perfect": mouth = <rect x="30" y="62" width="40" height="6" rx="3" fill={CYAN} />; break;
+          case "near":    mouth = <rect x="30" y="60" width="40" height="2" rx="1" fill={CYAN} />; break;
+          case "good":    mouth = <rect x="26" y="62" width="48" height="4" rx="2" fill={CYAN} />; break;
+          case "meh":     mouth = <rect x="30" y="66" width="40" height="2" rx="1" fill={CYAN} />; break;
+          case "bad":     mouth = <rect x="30" y="68" width="40" height="2" rx="1" fill={CYAN} />; break;
+          default:         mouth = <rect x="30" y="72" width="40" height="2" rx="1" fill={CYAN} />;
+        }
+        return (
+          <svg width="56" height="56" viewBox="0 0 100 100" className="[filter:drop-shadow(0_0_10px_#0ff)]">
+            <rect x="10" y="18" width="80" height="64" rx="10" fill="#02131A" stroke={CYAN} strokeWidth="3" />
+            <circle cx="35" cy="45" r="8" fill={CYAN} />
+            <circle cx="65" cy="45" r="8" fill={CYAN} />
+            {mouth}
+            <rect x="48" y="5" width="4" height="12" fill={CYAN} />
+            <circle cx="50" cy="5" r="4" fill={CYAN} />
+          </svg>
+        );
+      }
+
+      // ── Main
+      function TronCenteringSingle(){
+        // Intro tutorial modal
+        const [showIntro, setShowIntro] = useState(true);
+
+        // Level state
+        const [levelIndex, setLevelIndex] = useState(0);
+        const level = LEVELS[levelIndex];
+
+        const artRect = useMemo(() => ({
+          x: (CANVAS.W - level.art.w) / 2,
+          y: (CANVAS.H - level.art.h) / 2,
+          w: level.art.w, h: level.art.h
+        }), [level]);
+
+        // Drag
+        const { ref: shapeRef, pos, setPos, onDown, onMove, end } = useDrag(false);
+
+        // Game state
+        const [validated, setValidated] = useState(false);
+        const [result, setResult] = useState(null);
+
+        // Reset on level change
+        useEffect(() => {
+          setPos({ x: DOCK.x + (DOCK.w - SHAPE_SIZE) / 2, y: DOCK.y + (DOCK.h - SHAPE_SIZE) / 2 });
+          setValidated(false);
+          setResult(null);
+        }, [levelIndex, setPos]);
+
+        const validate = useCallback(() => {
+          if (validated) return;
+          const art = domRect(artRect);
+          const shp = domRect({ x: pos.x, y: pos.y, w: SHAPE_SIZE, h: SHAPE_SIZE });
+          const r = scorePlacement(art, shp);
+          setResult(r);
+          setValidated(true);
+        }, [validated, artRect, pos]);
+
+        useOnceKey("Space", validate);
+
+        const mood = result ? (result.perfect ? "perfect" : result.score >= 95 ? "near" : result.score >= 85 ? "good" : result.score >= 70 ? "meh" : result.score >= 40 ? "bad" : "awful") : "near";
+
+        return (
+          <div className="min-h-screen w-full bg-black text-cyan-300 flex flex-col font-mono relative overflow-hidden" style={{"--accent": ACCENT}}>
+            <NeonGrid />
+
+            <Header>🕹️ So You Think You Can Design — {level.name}</Header>
+
+            {showIntro && <IntroModal onStart={() => setShowIntro(false)} />} 
+
+            <div className="relative mx-auto my-4 rounded-xl border-4 border-cyan-400 bg-black shadow-[0_0_20px_#0ff,inset_0_0_30px_#0ff]" style={{ width: CANVAS.W, height: CANVAS.H }} onMouseMove={onMove}>
+              <Dock />
+              <Artboard rect={artRect} kind={level.art.kind} />
+
+              {/* Draggable shape */}
+              <div ref={shapeRef} onMouseDown={validated ? undefined : onDown} onMouseUp={end} className="absolute select-none active:scale-95 transition-transform duration-75" style={{ left: pos.x, top: pos.y, width: SHAPE_SIZE, height: SHAPE_SIZE, cursor: validated ? "default" : "move" }}>
+                <ShapeSVG kind={level.shape.kind} />
+              </div>
+
+              {/* Result HUD */}
+              {result && (
+                <div className="absolute inset-x-0 bottom-4 mx-auto text-center text-base font-bold bg-black/80 border border-cyan-400 rounded-lg px-4 py-2 w-fit shadow-[0_0_12px_#0ff]">
+                  {result.outside ? "❌ Outside artboard — Score 0" : result.perfect ? "🌟 PERFECT 100/100 🌟" : `Score: ${result.score} — Offset: ${result.dist}px | ΔX: ${signed(result.dx)} | ΔY: ${signed(result.dy)}`}
+                </div>
+              )}
+
+              <Mascot mood={mood} shown={!!result} />
+            </div>
+
+            {/* Nav: locked until validated */}
+            <div className="mx-auto mb-6 flex gap-6 relative">
+              <button onClick={() => setLevelIndex((i) => Math.max(i - 1, 0))} disabled={!validated} className="px-4 py-2 rounded-lg bg-black border border-cyan-400 text-cyan-300 shadow-[0_0_8px_#0ff] disabled:opacity-30">◀ Prev</button>
+              <button onClick={() => setLevelIndex((i) => Math.min(i + 1, LEVELS.length - 1))} disabled={!validated} className="px-4 py-2 rounded-lg bg-black border border-cyan-400 text-cyan-300 shadow-[0_0_8px_#0ff] disabled:opacity-30">Next ▶</button>
+            </div>
+
+            <div className="mx-auto text-sm text-cyan-400 animate-pulse drop-shadow-[0_0_6px_#0ff] relative">Press <span className="px-2 py-1 bg-black border border-cyan-400">Space</span> to validate</div>
+          </div>
+        );
+      }
+
+      // ── Tutorial Intro
+      function IntroModal({ onStart }){
+        return (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-[880px] max-w-[95vw] bg-black border border-cyan-500 rounded-2xl shadow-[0_0_22px_#0ff] p-6 text-cyan-200 relative">
+              <div className="text-center text-xl font-extrabold tracking-widest mb-4 text-cyan-300 drop-shadow-[0_0_10px_#0ff]">How it works</div>
+              <div className="grid md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-cyan-700 p-4 bg-black/60">
+                  <div className="text-sm font-bold mb-2 text-cyan-300">Far from center → Low score</div>
+                  <TutorialCard centered={false} />
+                  <div className="mt-2 text-xs text-cyan-400">Eyeballing isn’t a layout system.</div>
+                </div>
+                <div className="rounded-xl border border-cyan-700 p-4 bg-black/60">
+                  <div className="text-sm font-bold mb-2 text-cyan-300">Almost exact center → High score</div>
+                  <TutorialCard centered={true} />
+                  <div className="mt-2 text-xs text-cyan-400">Be pixel‑precise. Designers will notice.</div>
+                </div>
+              </div>
+              <div className="mt-5 text-center">
+                <button onClick={onStart} className="px-4 py-2 rounded-lg bg-black border border-cyan-400 text-cyan-300 shadow-[0_0_10px_#0ff]">
+                  OK, let’s go!
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      function TutorialCard({ centered }){
+        const artW = 240, artH = 160;
+        const cx = artW/2, cy = artH/2;
+        const offset = centered ? 0 : 42;
+        const sx = cx + (centered ? 0 : offset*0.8);
+        const sy = cy + (centered ? 0 : offset*0.4);
+        const score = centered ? 98 : 43;
+        return (
+          <svg viewBox={`0 0 ${artW+40} ${artH+40}`} width="100%" className="[filter:drop-shadow(0_0_10px_#0ff)]">
+            <defs>
+              <pattern id="miniGrid" width="8" height="8" patternUnits="userSpaceOnUse">
+                <rect width="8" height="8" fill="transparent" />
+                <path d="M0 0 H8 M0 0 V8" stroke="#00FFFF" strokeOpacity="0.18" strokeWidth="1" />
+              </pattern>
+              <pattern id="miniFill" width="6" height="6" patternUnits="userSpaceOnUse">
+                <rect width="6" height="6" fill="transparent" />
+                <path d="M0 0 H6 M0 0 V6" stroke="#FFE45E" strokeOpacity="0.18" strokeWidth="1" />
+              </pattern>
+            </defs>
+            <rect x="0" y="0" width={artW+40} height={artH+40} rx="14" fill="#000" stroke="#00FFFF" strokeWidth="2" />
+            <rect x="20" y="20" width={artW} height={artH} rx="10" fill="#000" stroke="#00FFFF" strokeWidth="2" />
+            <rect x="20" y="20" width={artW} height={artH} rx="10" fill="url(#miniGrid)" />
+            <line x1={20} y1={20+cy} x2={20+artW} y2={20+cy} stroke="#00FFFF" strokeOpacity=".35" />
+            <line x1={20+cx} y1={20} x2={20+cx} y2={20+artH} stroke="#00FFFF" strokeOpacity=".35" />
+            <g transform={`translate(${20+sx-24}, ${20+sy-24})`}>
+              <rect x="0" y="0" width="48" height="48" rx="6" fill="url(#miniFill)" stroke="#FFE45E" strokeWidth="3" />
+            </g>
+            {!centered && (
+              <g>
+                <line x1={20+cx} y1={20+cy} x2={20+sx} y2={20+sy} stroke="#FFE45E" strokeDasharray="4 6" />
+                <circle cx={20+cx} cy={20+cy} r="3" fill="#FFE45E" />
+                <circle cx={20+sx} cy={20+sy} r="3" fill="#FFE45E" />
+              </g>
+            )}
+            <g transform={`translate(${20+artW-74}, ${20+artH-34})`}>
+              <rect width="54" height="24" rx="12" fill="#FFE45E" />
+              <text x="27" y="16" textAnchor="middle" fontFamily="ui-monospace,monospace" fontSize="12" fill="#000" fontWeight="700">{score}</text>
+            </g>
+            <text x={20+8} y={20+artH+26} fontFamily="ui-monospace,monospace" fontSize="12" fill="#00FFFF" opacity=".85">
+              {centered ? "Closer → higher score" : "Farther → lower score"}
+            </text>
+          </svg>
+        );
+      }
+
+      // ── Presentational
+      function Header({ children }){
+        return <div className="text-center text-2xl font-extrabold tracking-widest py-4 text-cyan-300 drop-shadow-[0_0_10px_#0ff] relative">{children}</div>;
+      }
+      function NeonGrid(){
+        return (
+          <div className="absolute inset-0 opacity-35" style={{ backgroundImage: "linear-gradient(rgba(0,255,255,0.35) 1px, transparent 1px), linear-gradient(90deg, rgba(0,255,255,0.35) 1px, transparent 1px)", backgroundSize: "40px 40px", animation: "scroll-bg 30s linear infinite" }} />
+        );
+      }
+      function Dock(){
+        return (
+          <div className="absolute" style={{ left: DOCK.x, top: DOCK.y, width: DOCK.w, height: DOCK.h }}>
+            <div className="w-full h-full rounded-md border-2" style={{ borderColor: ACCENT, boxShadow: "0 0 12px rgba(255,228,94,0.5), inset 0 0 18px rgba(255,228,94,0.2)", backgroundImage: "repeating-linear-gradient(0deg, rgba(255,228,94,0.10) 0 2px, transparent 2px 6px), repeating-linear-gradient(90deg, rgba(255,228,94,0.10) 0 2px, transparent 2px 6px)", backdropFilter: "blur(1px)" }} />
+          </div>
+        );
+      }
+      function Artboard({ rect, kind }){
+        const radius = kind === "circle" ? "50%" : "8px";
+        return (
+          <div className="absolute flex items-center justify-center border-2 border-cyan-300 bg-black/80 shadow-[0_0_15px_#0ff]" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h, borderRadius: radius }}>
+            <div className="absolute inset-0 rounded-[inherit] pointer-events-none" style={{ backgroundImage: "repeating-linear-gradient(0deg, rgba(0,255,255,0.08) 0 1px, transparent 1px 8px), repeating-linear-gradient(90deg, rgba(0,255,255,0.08) 0 1px, transparent 1px 8px)" }} />
+          </div>
+        );
+      }
+
+      // ── DOM helper
+      function domRect({ x, y, w, h }){
+        return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+      }
+
+      // Mount
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<TronCenteringSingle />);
+    </script>
+  </body>
+</html>
